@@ -1,1 +1,3 @@
-export { BeforeDashboardClient } from '../components/BeforeDashboardClient.js'
+export { TranslationsNavLink } from '../components/TranslationsNavLink'
+export { TranslationsTable } from '../components/TranslationsTable'
+export { autoTranslate } from '../translate'

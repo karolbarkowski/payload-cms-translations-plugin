@@ -1,9 +1,10 @@
-import { BeforeDashboardClient as BeforeDashboardClient_fc6e7dd366b9e2c8ce77d31252122343 } from 'translations-page/client'
-import { BeforeDashboardServer as BeforeDashboardServer_c4406fcca100b2553312c5a3d7520a3f } from 'translations-page/rsc'
+import { TranslationsNavLink as TranslationsNavLink_ca6ac27864af8c587a4da99da45df244 } from 'payload-translations-plugin/client'
+import { TranslationsView as TranslationsView_949f79702fb4bbd94d245f79a80a3cef } from 'payload-translations-plugin/rsc'
+import { CollectionCards as CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1 } from '@payloadcms/next/rsc'
 
+/** @type import('payload').ImportMap */
 export const importMap = {
-  'translations-page/client#BeforeDashboardClient':
-    BeforeDashboardClient_fc6e7dd366b9e2c8ce77d31252122343,
-  'translations-page/rsc#BeforeDashboardServer':
-    BeforeDashboardServer_c4406fcca100b2553312c5a3d7520a3f,
+  "payload-translations-plugin/client#TranslationsNavLink": TranslationsNavLink_ca6ac27864af8c587a4da99da45df244,
+  "payload-translations-plugin/rsc#TranslationsView": TranslationsView_949f79702fb4bbd94d245f79a80a3cef,
+  "@payloadcms/next/rsc#CollectionCards": CollectionCards_f9c02e79a4aed9a3924487c0cd4cafb1
 }

@@ -3,12 +3,13 @@ import { lexicalEditor } from '@payloadcms/richtext-lexical'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import path from 'path'
 import { buildConfig } from 'payload'
-import { translationsPage } from 'translations-page'
+import { translationsPlugin } from 'payload-translations-plugin';
 import sharp from 'sharp'
 import { fileURLToPath } from 'url'
 
-import { testEmailAdapter } from './helpers/testEmailAdapter.js'
-import { seed } from './seed.js'
+import { Posts } from './collections/Posts';
+import { testEmailAdapter } from './helpers/testEmailAdapter'
+import { seed } from './seed'
 
 const filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(filename)
@@ -35,34 +36,22 @@ const buildConfigWithMemoryDB = async () => {
         baseDir: path.resolve(dirname),
       },
     },
-    collections: [
-      {
-        slug: 'posts',
-        fields: [],
-      },
-      {
-        slug: 'media',
-        fields: [],
-        upload: {
-          staticDir: path.resolve(dirname, 'media'),
-        },
-      },
-    ],
+    collections: [ Posts],
     db: mongooseAdapter({
       ensureIndexes: true,
       url: process.env.DATABASE_URL || '',
     }),
     editor: lexicalEditor(),
     email: testEmailAdapter,
+    localization: {
+      defaultLocale: 'en',
+      locales: ['en', 'es', 'de'],
+    },
     onInit: async (payload) => {
       await seed(payload)
     },
     plugins: [
-      translationsPage({
-        collections: {
-          posts: true,
-        },
-      }),
+      translationsPlugin()
     ],
     secret: process.env.PAYLOAD_SECRET || 'test-secret_key',
     sharp,
