@@ -1,6 +1,9 @@
 import type { Payload } from 'payload'
 
-import { devUser } from './helpers/credentials'
+export const devUser = {
+  email: 'dev@payloadcms.com',
+  password: 'test',
+}
 
 export const seed = async (payload: Payload) => {
   const { totalDocs } = await payload.count({

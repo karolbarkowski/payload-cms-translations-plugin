@@ -8,7 +8,6 @@ import sharp from 'sharp'
 import { fileURLToPath } from 'url'
 
 import { Posts } from './collections/Posts';
-import { testEmailAdapter } from './helpers/testEmailAdapter'
 import { seed } from './seed'
 
 const filename = fileURLToPath(import.meta.url)
@@ -42,7 +41,6 @@ const buildConfigWithMemoryDB = async () => {
       url: process.env.DATABASE_URL || '',
     }),
     editor: lexicalEditor(),
-    email: testEmailAdapter,
     localization: {
       defaultLocale: 'en',
       locales: ['en', 'es', 'de'],
