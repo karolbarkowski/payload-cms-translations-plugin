@@ -12,9 +12,9 @@ export type TranslationsPluginConfig = {
    */
   enabled?: boolean
   /**
-   * Field types that are treated as translatable text.
+   * Field types that are treated as translatable.
    * Only fields of these types with `localized: true` show up in the table.
-   * @default ['text', 'textarea']
+   * @default ['text', 'textarea', 'email', 'number', 'radio', 'select', 'richText']
    */
   fieldTypes?: string[]
   /**
@@ -24,14 +24,23 @@ export type TranslationsPluginConfig = {
   limit?: number
 }
 
+export type TranslatableFieldOption = {
+  label: string
+  value: string
+}
+
 export type TranslatableFieldDef = {
   label: string
+  /** Choices for `radio` / `select` fields. */
+  options?: TranslatableFieldOption[]
   path: string
   type: string
 }
 
 export type FieldTranslations = {
   label: string
+  /** Choices for `radio` / `select` fields. */
+  options?: TranslatableFieldOption[]
   path: string
   type: string
   /** Map of locale code -> current value (missing key = no translation yet) */
@@ -61,5 +70,13 @@ export type TranslationsData = {
 export const PLUGIN_CUSTOM_KEY = 'translationsPlugin'
 export const UPDATE_ENDPOINT_PATH = '/translations-plugin/update'
 export const VIEW_PATH = '/translations'
-export const DEFAULT_FIELD_TYPES = ['text', 'textarea']
+export const DEFAULT_FIELD_TYPES = [
+  'text',
+  'textarea',
+  'email',
+  'number',
+  'radio',
+  'select',
+  'richText',
+]
 export const DEFAULT_LIMIT = 100

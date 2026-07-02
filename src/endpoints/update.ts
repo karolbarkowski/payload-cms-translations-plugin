@@ -6,7 +6,11 @@ import {
   type TranslationsPluginConfig,
   UPDATE_ENDPOINT_PATH,
 } from '../types'
-import { buildNestedData, collectTranslatableFieldsServerSide } from '../utils'
+import {
+  buildNestedData,
+  collectTranslatableFieldsServerSide,
+  plainTextToLexical,
+} from '../utils'
 
 type UpdateBody = {
   collection?: string
@@ -110,8 +114,8 @@ export const translationsUpdateEndpoint: Endpoint = {
       collectionConfig.fields,
       fieldTypes,
     )
-    const translatablePaths = new Set(translatableFields.map((f) => f.path))
-    const unknownPaths = Object.keys(fields).filter((path) => !translatablePaths.has(path))
+    const fieldDefByPath = new Map(translatableFields.map((f) => [f.path, f]))
+    const unknownPaths = Object.keys(fields).filter((path) => !fieldDefByPath.has(path))
     if (unknownPaths.length > 0) {
       return Response.json(
         { error: `Not translatable fields: ${unknownPaths.join(', ')}` },
@@ -119,9 +123,36 @@ export const translationsUpdateEndpoint: Endpoint = {
       )
     }
 
+    // The table always sends strings — convert to what the field type stores.
     const data: Record<string, unknown> = {}
-    for (const [path, value] of Object.entries(fields)) {
-      mergeNestedData(data, buildNestedData(path, value))
+    for (const [path, rawValue] of Object.entries(fields)) {
+      const def = fieldDefByPath.get(path)
+      const value = rawValue as string
+      let converted: unknown = value
+      switch (def?.type) {
+        case 'number': {
+          if (value.trim() === '') {
+            converted = null
+          } else {
+            const parsed = Number(value)
+            if (Number.isNaN(parsed)) {
+              return Response.json({ error: `Not a valid number: ${path}` }, { status: 400 })
+            }
+            converted = parsed
+          }
+          break
+        }
+        case 'radio':
+        case 'select': {
+          converted = value === '' ? null : value
+          break
+        }
+        case 'richText': {
+          converted = value.trim() === '' ? null : plainTextToLexical(value)
+          break
+        }
+      }
+      mergeNestedData(data, buildNestedData(path, converted))
     }
 
     try {

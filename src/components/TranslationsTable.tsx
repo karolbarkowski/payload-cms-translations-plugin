@@ -131,6 +131,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
 }
 
+/** The auto-translate stub only makes sense for free-text values. */
+const AUTO_TRANSLATABLE_TYPES = ['text', 'textarea', 'richText']
+
 const statusColor: Record<CellStatus, string> = {
   error: 'var(--theme-error-500, #d9534f)',
   saved: 'var(--theme-success-500, #28a745)',
@@ -177,11 +180,13 @@ export const TranslationsTable: React.FC<Props> = ({
   const [search, setSearch] = useState('')
 
   /**
-   * Collects every translatable field value of a document for one locale from
-   * the current UI state. Saves are sent per document+locale (not per cell):
-   * validation runs against the whole locale, so a document with multiple
-   * required localized fields could otherwise never save its first
-   * translation.
+   * Collects the *edited* translatable field values of a document for one
+   * locale from the current UI state. Saves are sent per document+locale
+   * (not per cell): validation runs against the whole locale, so a document
+   * with multiple required localized fields could otherwise never save its
+   * first translation. Unedited fields are left out — the server merges the
+   * stored values — so lossy round-trips (e.g. rich text flattened to plain
+   * text) never overwrite content the user didn't touch.
    */
   const buildFieldsPayload = useCallback(
     (
@@ -195,14 +200,17 @@ export const TranslationsTable: React.FC<Props> = ({
         ?.docs.find((candidate) => candidate.id === id)
       const payload: Record<string, string> = {}
       for (const field of doc?.fields ?? []) {
-        payload[field.path] = values[cellKey(slug, id, field.path, locale)] ?? ''
+        const key = cellKey(slug, id, field.path, locale)
+        if ((values[key] ?? '') !== (savedValues[key] ?? '')) {
+          payload[field.path] = values[key] ?? ''
+        }
       }
       if (override) {
         payload[override.path] = override.value
       }
       return payload
     },
-    [collections, values],
+    [collections, savedValues, values],
   )
 
   const save = useCallback(
@@ -385,10 +393,34 @@ export const TranslationsTable: React.FC<Props> = ({
       <td key={locale} style={styles.cell}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ alignItems: 'center', display: 'flex', gap: 6 }}>
-            {field.type === 'textarea' ? (
-              <textarea aria-label={fieldLabel} rows={2} style={inputStyle} {...sharedInputProps} />
+            {field.type === 'radio' || field.type === 'select' ? (
+              <select
+                aria-label={fieldLabel}
+                onChange={(e) => applyAndSave(slug, docId, field.path, locale, e.target.value)}
+                style={inputStyle}
+                value={value}
+              >
+                <option value="">Missing translation</option>
+                {(field.options ?? []).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            ) : field.type === 'richText' || field.type === 'textarea' ? (
+              <textarea
+                aria-label={fieldLabel}
+                rows={field.type === 'richText' ? 3 : 2}
+                style={inputStyle}
+                {...sharedInputProps}
+              />
             ) : (
-              <input aria-label={fieldLabel} style={inputStyle} type="text" {...sharedInputProps} />
+              <input
+                aria-label={fieldLabel}
+                style={inputStyle}
+                type={field.type === 'number' ? 'number' : 'text'}
+                {...sharedInputProps}
+              />
             )}
             <span
               aria-label={statusText}
@@ -404,7 +436,7 @@ export const TranslationsTable: React.FC<Props> = ({
             </span>
           </div>
           <div style={styles.actionsRow}>
-            {locale !== defaultLocale && (
+            {locale !== defaultLocale && AUTO_TRANSLATABLE_TYPES.includes(field.type) && (
               <button
                 onClick={() => void handleAutoTranslate(slug, docId, field.path, locale)}
                 style={styles.actionButton}

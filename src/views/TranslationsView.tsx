@@ -16,16 +16,23 @@ import {
   type TranslationsPluginConfig,
   VIEW_PATH,
 } from '../types'
-import { collectTranslatableFieldsServerSide, getNestedValue, resolveLabel } from '../utils'
+import {
+  collectTranslatableFieldsServerSide,
+  getNestedValue,
+  lexicalToPlainText,
+  resolveLabel,
+} from '../utils'
 
 /**
  * Extracts the per-locale string values of a localized leaf field from a
  * document fetched with `locale: 'all'` (where localized fields come back as
- * objects keyed by locale code).
+ * objects keyed by locale code). Rich text values are flattened to plain
+ * text for the table.
  */
 const extractLocalizedValues = (
   doc: Record<string, unknown>,
   path: string,
+  fieldType: string,
   localeCodes: string[],
 ): Record<string, string> => {
   const raw = getNestedValue(doc, path)
@@ -37,6 +44,11 @@ const extractLocalizedValues = (
         values[code] = localized
       } else if (typeof localized === 'number') {
         values[code] = String(localized)
+      } else if (fieldType === 'richText' && localized && typeof localized === 'object') {
+        const text = lexicalToPlainText(localized)
+        if (text) {
+          values[code] = text
+        }
       }
     }
   }
@@ -157,8 +169,9 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
           fields: translatableFields.map((field) => ({
             type: field.type,
             label: field.label,
+            options: field.options,
             path: field.path,
-            values: extractLocalizedValues(doc, field.path, localeCodes),
+            values: extractLocalizedValues(doc, field.path, field.type, localeCodes),
           })),
           title: resolveDocTitle(doc, useAsTitle, localization.defaultLocale),
         }
