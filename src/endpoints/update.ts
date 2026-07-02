@@ -77,11 +77,10 @@ export const translationsUpdateEndpoint: Endpoint = {
       !fields ||
       typeof fields !== 'object' ||
       Array.isArray(fields) ||
-      Object.keys(fields).length === 0 ||
-      Object.values(fields).some((value) => typeof value !== 'string')
+      Object.keys(fields).length === 0
     ) {
       return Response.json(
-        { error: 'Expected body: { collection, id, locale, fields: { [path]: string } }' },
+        { error: 'Expected body: { collection, id, locale, fields: { [path]: value } }' },
         { status: 400 },
       )
     }
@@ -123,33 +122,46 @@ export const translationsUpdateEndpoint: Endpoint = {
       )
     }
 
-    // The table always sends strings — convert to what the field type stores.
+    // The table sends strings for flat fields and raw Lexical editor state
+    // (an object, or null to unset) for rich text — convert to what each
+    // field type stores.
     const data: Record<string, unknown> = {}
-    for (const [path, rawValue] of Object.entries(fields)) {
+    for (const [path, value] of Object.entries(fields)) {
       const def = fieldDefByPath.get(path)
-      const value = rawValue as string
-      let converted: unknown = value
-      switch (def?.type) {
-        case 'number': {
-          if (value.trim() === '') {
-            converted = null
-          } else {
-            const parsed = Number(value)
-            if (Number.isNaN(parsed)) {
-              return Response.json({ error: `Not a valid number: ${path}` }, { status: 400 })
+      let converted: unknown
+
+      if (def?.type === 'richText') {
+        if (value === null || value === '') {
+          converted = null
+        } else if (typeof value === 'string') {
+          converted = plainTextToLexical(value)
+        } else if (typeof value === 'object' && !Array.isArray(value)) {
+          converted = value
+        } else {
+          return Response.json({ error: `Not a valid rich text value: ${path}` }, { status: 400 })
+        }
+      } else if (typeof value !== 'string') {
+        return Response.json({ error: `Expected a string value: ${path}` }, { status: 400 })
+      } else {
+        converted = value
+        switch (def?.type) {
+          case 'number': {
+            if (value.trim() === '') {
+              converted = null
+            } else {
+              const parsed = Number(value)
+              if (Number.isNaN(parsed)) {
+                return Response.json({ error: `Not a valid number: ${path}` }, { status: 400 })
+              }
+              converted = parsed
             }
-            converted = parsed
+            break
           }
-          break
-        }
-        case 'radio':
-        case 'select': {
-          converted = value === '' ? null : value
-          break
-        }
-        case 'richText': {
-          converted = value.trim() === '' ? null : plainTextToLexical(value)
-          break
+          case 'radio':
+          case 'select': {
+            converted = value === '' ? null : value
+            break
+          }
         }
       }
       mergeNestedData(data, buildNestedData(path, converted))

@@ -42,8 +42,14 @@ export type FieldTranslations = {
   /** Choices for `radio` / `select` fields. */
   options?: TranslatableFieldOption[]
   path: string
+  /** For `richText` fields: map of locale code -> raw Lexical editor state. */
+  richTextValues?: Record<string, unknown>
   type: string
-  /** Map of locale code -> current value (missing key = no translation yet) */
+  /**
+   * Map of locale code -> current value (missing key = no translation yet).
+   * For `richText` fields this holds the plain-text projection used for
+   * search and missing-translation detection.
+   */
   values: Record<string, string>
 }
 

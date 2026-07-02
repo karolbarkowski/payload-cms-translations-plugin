@@ -1,7 +1,10 @@
 'use client'
 
+import type { DefaultTypedEditorState } from '@payloadcms/richtext-lexical'
+
+import { RenderLexical } from '@payloadcms/richtext-lexical/client'
 import Link from 'next/link'
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { autoTranslate } from '../translate'
 import {
@@ -10,6 +13,7 @@ import {
   UPDATE_ENDPOINT_PATH,
   VIEW_PATH,
 } from '../types'
+import { lexicalToPlainText, plainTextToLexical } from '../utils'
 
 type CellStatus = 'error' | 'saved' | 'saving'
 
@@ -172,10 +176,65 @@ export const TranslationsTable: React.FC<Props> = ({
     return initial
   }
 
+  const buildInitialRichValues = (): Record<string, unknown> => {
+    const initial: Record<string, unknown> = {}
+    for (const collection of collections) {
+      for (const doc of collection.docs) {
+        for (const field of doc.fields) {
+          if (field.type !== 'richText') {continue}
+          for (const locale of locales) {
+            initial[cellKey(collection.slug, doc.id, field.path, locale)] =
+              field.richTextValues?.[locale] ?? null
+          }
+        }
+      }
+    }
+    return initial
+  }
+
   const [values, setValues] = useState<Record<string, string>>(buildInitialValues)
   const [savedValues, setSavedValues] = useState<Record<string, string>>(buildInitialValues)
+  const [richValues, setRichValues] = useState<Record<string, unknown>>(buildInitialRichValues)
+  const [savedRichValues, setSavedRichValues] =
+    useState<Record<string, unknown>>(buildInitialRichValues)
+  /** Bumping a cell's nonce remounts its Lexical editor after programmatic value changes. */
+  const [richNonces, setRichNonces] = useState<Record<string, number>>({})
   const [status, setStatus] = useState<Record<string, CellStatus | undefined>>({})
   const [errors, setErrors] = useState<Record<string, string | undefined>>({})
+
+  // The rich text editors save on a debounce (Lexical toolbars steal focus,
+  // making blur unreliable). The timers and the state the delayed saves read
+  // live in refs so they always see the latest values.
+  const valuesRef = useRef(values)
+  valuesRef.current = values
+  const savedValuesRef = useRef(savedValues)
+  savedValuesRef.current = savedValues
+  const richValuesRef = useRef(richValues)
+  richValuesRef.current = richValues
+  const savedRichValuesRef = useRef(savedRichValues)
+  savedRichValuesRef.current = savedRichValues
+  const richSaveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+
+  useEffect(() => {
+    const timers = richSaveTimersRef.current
+    return () => {
+      for (const timer of Object.values(timers)) {
+        clearTimeout(timer)
+      }
+    }
+  }, [])
+
+  /** A rich text cell is dirty when its state differs beyond both being empty. */
+  const isRichDirty = useCallback((key: string): boolean => {
+    const current = richValuesRef.current[key] ?? null
+    const saved = savedRichValuesRef.current[key] ?? null
+    if (JSON.stringify(current) === JSON.stringify(saved)) {return false}
+    const currentText = current ? lexicalToPlainText(current).trim() : ''
+    const savedText = saved ? lexicalToPlainText(saved).trim() : ''
+    // Editor initialization normalizes `null` into an empty editor state —
+    // don't treat that (or other empty-to-empty changes) as an edit.
+    return !(currentText === '' && savedText === '')
+  }, [])
   const [onlyMissing, setOnlyMissing] = useState(false)
   const [search, setSearch] = useState('')
 
@@ -185,32 +244,56 @@ export const TranslationsTable: React.FC<Props> = ({
    * (not per cell): validation runs against the whole locale, so a document
    * with multiple required localized fields could otherwise never save its
    * first translation. Unedited fields are left out — the server merges the
-   * stored values — so lossy round-trips (e.g. rich text flattened to plain
-   * text) never overwrite content the user didn't touch.
+   * stored values — so nothing the user didn't touch is ever overwritten.
+   * Rich text fields send their raw Lexical editor state; everything else
+   * sends strings. Alongside the request payload a snapshot (keyed by cell)
+   * is returned so the saved-state maps can be updated on success.
    */
   const buildFieldsPayload = useCallback(
     (
       slug: string,
       id: number | string,
       locale: string,
-      override?: { path: string; value: string },
-    ): Record<string, string> => {
+      override?: { isRich?: boolean; path: string; plain: string; rich?: unknown },
+    ): {
+      fields: Record<string, unknown>
+      snapshot: { plain: Record<string, string>; rich: Record<string, unknown> }
+    } => {
       const doc = collections
         .find((collection) => collection.slug === slug)
         ?.docs.find((candidate) => candidate.id === id)
-      const payload: Record<string, string> = {}
+      const fields: Record<string, unknown> = {}
+      const snapshot: { plain: Record<string, string>; rich: Record<string, unknown> } = {
+        plain: {},
+        rich: {},
+      }
       for (const field of doc?.fields ?? []) {
         const key = cellKey(slug, id, field.path, locale)
-        if ((values[key] ?? '') !== (savedValues[key] ?? '')) {
-          payload[field.path] = values[key] ?? ''
+        if (field.type === 'richText') {
+          if (isRichDirty(key)) {
+            const current = richValuesRef.current[key] ?? null
+            fields[field.path] = current
+            snapshot.rich[key] = current
+            snapshot.plain[key] = valuesRef.current[key] ?? ''
+          }
+        } else if ((valuesRef.current[key] ?? '') !== (savedValuesRef.current[key] ?? '')) {
+          fields[field.path] = valuesRef.current[key] ?? ''
+          snapshot.plain[key] = valuesRef.current[key] ?? ''
         }
       }
       if (override) {
-        payload[override.path] = override.value
+        const key = cellKey(slug, id, override.path, locale)
+        if (override.isRich) {
+          fields[override.path] = override.rich ?? null
+          snapshot.rich[key] = override.rich ?? null
+        } else {
+          fields[override.path] = override.plain
+        }
+        snapshot.plain[key] = override.plain
       }
-      return payload
+      return { fields, snapshot }
     },
-    [collections, savedValues, values],
+    [collections, isRichDirty],
   )
 
   const save = useCallback(
@@ -218,9 +301,14 @@ export const TranslationsTable: React.FC<Props> = ({
       slug: string,
       id: number | string,
       locale: string,
-      fields: Record<string, string>,
+      payload: {
+        fields: Record<string, unknown>
+        snapshot: { plain: Record<string, string>; rich: Record<string, unknown> }
+      },
       triggerPath: string,
     ) => {
+      const { fields, snapshot } = payload
+      if (Object.keys(fields).length === 0) {return}
       const triggerKey = cellKey(slug, id, triggerPath, locale)
       setStatus((prev) => ({ ...prev, [triggerKey]: 'saving' }))
       try {
@@ -243,13 +331,8 @@ export const TranslationsTable: React.FC<Props> = ({
           throw new Error(message)
         }
         // The whole locale persisted — every sent field is now saved.
-        setSavedValues((prev) => {
-          const next = { ...prev }
-          for (const [path, value] of Object.entries(fields)) {
-            next[cellKey(slug, id, path, locale)] = value
-          }
-          return next
-        })
+        setSavedValues((prev) => ({ ...prev, ...snapshot.plain }))
+        setSavedRichValues((prev) => ({ ...prev, ...snapshot.rich }))
         setStatus((prev) => ({ ...prev, [triggerKey]: 'saved' }))
         setErrors((prev) => ({ ...prev, [triggerKey]: undefined }))
         setTimeout(() => {
@@ -268,14 +351,63 @@ export const TranslationsTable: React.FC<Props> = ({
     [apiRoute],
   )
 
-  /** Sets a cell value in local state and persists it immediately. */
+  /** Sets a flat cell value in local state and persists it immediately. */
   const applyAndSave = useCallback(
     (slug: string, id: number | string, path: string, locale: string, value: string) => {
       const key = cellKey(slug, id, path, locale)
       setValues((prev) => ({ ...prev, [key]: value }))
-      void save(slug, id, locale, buildFieldsPayload(slug, id, locale, { path, value }), path)
+      void save(
+        slug,
+        id,
+        locale,
+        buildFieldsPayload(slug, id, locale, { path, plain: value }),
+        path,
+      )
     },
     [buildFieldsPayload, save],
+  )
+
+  /** Sets a rich text cell value programmatically (copy / auto-translate) and persists it. */
+  const applyAndSaveRich = useCallback(
+    (slug: string, id: number | string, path: string, locale: string, rich: unknown) => {
+      const key = cellKey(slug, id, path, locale)
+      const plain = rich ? lexicalToPlainText(rich) : ''
+      setRichValues((prev) => ({ ...prev, [key]: rich ?? null }))
+      setValues((prev) => ({ ...prev, [key]: plain }))
+      // The Lexical editor only reads its value on mount — remount it.
+      setRichNonces((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }))
+      void save(
+        slug,
+        id,
+        locale,
+        buildFieldsPayload(slug, id, locale, { isRich: true, path, plain, rich }),
+        path,
+      )
+    },
+    [buildFieldsPayload, save],
+  )
+
+  /** Debounce-saves edits coming from an embedded Lexical editor. */
+  const handleRichChange = useCallback(
+    (slug: string, id: number | string, path: string, locale: string, value: unknown) => {
+      const key = cellKey(slug, id, path, locale)
+      const plain = value ? lexicalToPlainText(value) : ''
+      setRichValues((prev) => ({ ...prev, [key]: value ?? null }))
+      setValues((prev) => ({ ...prev, [key]: plain }))
+      // Sync the refs immediately so the delayed save sees this change even
+      // if it fires before the next render.
+      richValuesRef.current = { ...richValuesRef.current, [key]: value ?? null }
+      valuesRef.current = { ...valuesRef.current, [key]: plain }
+
+      const existing = richSaveTimersRef.current[key]
+      if (existing) {clearTimeout(existing)}
+      richSaveTimersRef.current[key] = setTimeout(() => {
+        delete richSaveTimersRef.current[key]
+        if (!isRichDirty(key)) {return}
+        void save(slug, id, locale, buildFieldsPayload(slug, id, locale), path)
+      }, 1200)
+    },
+    [buildFieldsPayload, isRichDirty, save],
   )
 
   const handleBlur = useCallback(
@@ -289,13 +421,22 @@ export const TranslationsTable: React.FC<Props> = ({
   )
 
   const handleAutoTranslate = useCallback(
-    async (slug: string, id: number | string, path: string, targetLocale: string) => {
-      const sourceValue = values[cellKey(slug, id, path, defaultLocale)] ?? ''
+    async (
+      slug: string,
+      id: number | string,
+      field: FieldTranslations,
+      targetLocale: string,
+    ) => {
+      const sourceValue = values[cellKey(slug, id, field.path, defaultLocale)] ?? ''
       if (!sourceValue.trim()) {return}
       const translated = await autoTranslate(sourceValue, targetLocale, defaultLocale)
-      applyAndSave(slug, id, path, targetLocale, translated)
+      if (field.type === 'richText') {
+        applyAndSaveRich(slug, id, field.path, targetLocale, plainTextToLexical(translated))
+      } else {
+        applyAndSave(slug, id, field.path, targetLocale, translated)
+      }
     },
-    [applyAndSave, defaultLocale, values],
+    [applyAndSave, applyAndSaveRich, defaultLocale, values],
   )
 
   const isRowMissing = useCallback(
@@ -407,13 +548,27 @@ export const TranslationsTable: React.FC<Props> = ({
                   </option>
                 ))}
               </select>
-            ) : field.type === 'richText' || field.type === 'textarea' ? (
-              <textarea
-                aria-label={fieldLabel}
-                rows={field.type === 'richText' ? 3 : 2}
-                style={inputStyle}
-                {...sharedInputProps}
-              />
+            ) : field.type === 'richText' ? (
+              <div style={{ minWidth: 340, width: '100%' }}>
+                <RenderLexical
+                  // Hide the field's own label — the row label + locale column
+                  // already identify the cell (the field label would show the
+                  // admin UI locale, not this column's locale).
+                  field={{ label: false }}
+                  initialValue={
+                    (richValues[key] ?? undefined) as DefaultTypedEditorState | undefined
+                  }
+                  key={`${key}#${richNonces[key] ?? 0}`}
+                  path={`rt_${key.replace(/[^a-z0-9]/gi, '_')}`}
+                  schemaPath={`collection.${slug}.${field.path}`}
+                  setValue={(newValue) =>
+                    handleRichChange(slug, docId, field.path, locale, newValue)
+                  }
+                  value={(richValues[key] ?? undefined) as DefaultTypedEditorState | undefined}
+                />
+              </div>
+            ) : field.type === 'textarea' ? (
+              <textarea aria-label={fieldLabel} rows={2} style={inputStyle} {...sharedInputProps} />
             ) : (
               <input
                 aria-label={fieldLabel}
@@ -438,7 +593,7 @@ export const TranslationsTable: React.FC<Props> = ({
           <div style={styles.actionsRow}>
             {locale !== defaultLocale && AUTO_TRANSLATABLE_TYPES.includes(field.type) && (
               <button
-                onClick={() => void handleAutoTranslate(slug, docId, field.path, locale)}
+                onClick={() => void handleAutoTranslate(slug, docId, field, locale)}
                 style={styles.actionButton}
                 title={`Auto-translate from ${defaultLocale} (stub — ONNX model later)`}
                 type="button"
@@ -456,13 +611,21 @@ export const TranslationsTable: React.FC<Props> = ({
                 <button
                   key={other}
                   onClick={() =>
-                    applyAndSave(
-                      slug,
-                      docId,
-                      field.path,
-                      locale,
-                      values[cellKey(slug, docId, field.path, other)] ?? '',
-                    )
+                    field.type === 'richText'
+                      ? applyAndSaveRich(
+                          slug,
+                          docId,
+                          field.path,
+                          locale,
+                          richValues[cellKey(slug, docId, field.path, other)] ?? null,
+                        )
+                      : applyAndSave(
+                          slug,
+                          docId,
+                          field.path,
+                          locale,
+                          values[cellKey(slug, docId, field.path, other)] ?? '',
+                        )
                   }
                   style={styles.actionButton}
                   title={`Copy value from ${other}`}

@@ -59,6 +59,25 @@ const extractLocalizedValues = (
 const firstParam = (value: string | string[] | undefined): string | undefined =>
   Array.isArray(value) ? value[0] : value
 
+/** Extracts the raw per-locale values (objects) of a localized rich text field. */
+const extractLocalizedRawValues = (
+  doc: Record<string, unknown>,
+  path: string,
+  localeCodes: string[],
+): Record<string, unknown> => {
+  const raw = getNestedValue(doc, path)
+  const values: Record<string, unknown> = {}
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const code of localeCodes) {
+      const localized = (raw as Record<string, unknown>)[code]
+      if (localized && typeof localized === 'object') {
+        values[code] = localized
+      }
+    }
+  }
+  return values
+}
+
 const resolveDocTitle = (
   doc: Record<string, unknown>,
   useAsTitle: string,
@@ -171,6 +190,10 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
             label: field.label,
             options: field.options,
             path: field.path,
+            richTextValues:
+              field.type === 'richText'
+                ? extractLocalizedRawValues(doc, field.path, localeCodes)
+                : undefined,
             values: extractLocalizedValues(doc, field.path, field.type, localeCodes),
           })),
           title: resolveDocTitle(doc, useAsTitle, localization.defaultLocale),

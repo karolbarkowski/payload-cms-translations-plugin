@@ -80,6 +80,7 @@
     "vitest": "4.0.18"
   },
   "peerDependencies": {
+    "@payloadcms/richtext-lexical": "^3.84.1",
     "payload": "^3.84.1"
   },
   "engines": {
