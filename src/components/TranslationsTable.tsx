@@ -1,9 +1,15 @@
 'use client'
 
+import Link from 'next/link'
 import React, { useCallback, useMemo, useState } from 'react'
 
 import { autoTranslate } from '../translate'
-import { type TranslationsData, UPDATE_ENDPOINT_PATH } from '../types'
+import {
+  type FieldTranslations,
+  type TranslationsData,
+  UPDATE_ENDPOINT_PATH,
+  VIEW_PATH,
+} from '../types'
 
 type CellStatus = 'error' | 'saved' | 'saving'
 
@@ -11,6 +17,10 @@ type Props = {
   adminRoute: string
   apiRoute: string
   data: TranslationsData
+  /** Slug of the collection the view is scoped to (via `?collection=`). */
+  selectedCollection?: string
+  /** Path of the field the view is focused on (via `?field=`). */
+  selectedField?: string
 }
 
 const cellKey = (slug: string, id: number | string, path: string, locale: string): string =>
@@ -59,10 +69,36 @@ const styles: Record<string, React.CSSProperties> = {
     verticalAlign: 'top',
     whiteSpace: 'nowrap',
   },
+  fieldPill: {
+    borderColor: 'var(--theme-elevation-150)',
+    borderRadius: 12,
+    borderStyle: 'solid',
+    borderWidth: 1,
+    color: 'var(--theme-elevation-600)',
+    fontSize: 12,
+    lineHeight: '18px',
+    padding: '2px 10px',
+    textDecoration: 'none',
+    whiteSpace: 'nowrap',
+  },
+  fieldPillActive: {
+    background: 'var(--theme-elevation-800)',
+    borderColor: 'var(--theme-elevation-800)',
+    color: 'var(--theme-elevation-0)',
+  },
+  fieldPillsRow: {
+    alignItems: 'center',
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 8,
+    margin: '8px 0',
+  },
   input: {
     background: 'var(--theme-input-bg, var(--theme-elevation-0))',
-    border: '1px solid var(--theme-elevation-150)',
+    borderColor: 'var(--theme-elevation-150)',
     borderRadius: 4,
+    borderStyle: 'solid',
+    borderWidth: 1,
     color: 'var(--theme-elevation-800)',
     font: 'inherit',
     fontSize: 13,
@@ -107,8 +143,16 @@ const statusTitle: Record<CellStatus, string> = {
   saving: 'Saving…',
 }
 
-export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data }) => {
+export const TranslationsTable: React.FC<Props> = ({
+  adminRoute,
+  apiRoute,
+  data,
+  selectedCollection,
+  selectedField,
+}) => {
   const { collections, defaultLocale, locales } = data
+
+  const viewHref = `${adminRoute}${VIEW_PATH}`
 
   const buildInitialValues = (): Record<string, string> => {
     const initial: Record<string, string> = {}
@@ -116,8 +160,8 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
       for (const doc of collection.docs) {
         for (const field of doc.fields) {
           for (const locale of locales) {
-            initial[cellKey(collection.slug, doc.id, field.path, locale.code)] =
-              field.values[locale.code] ?? ''
+            initial[cellKey(collection.slug, doc.id, field.path, locale)] =
+              field.values[locale] ?? ''
           }
         }
       }
@@ -128,30 +172,89 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
   const [values, setValues] = useState<Record<string, string>>(buildInitialValues)
   const [savedValues, setSavedValues] = useState<Record<string, string>>(buildInitialValues)
   const [status, setStatus] = useState<Record<string, CellStatus | undefined>>({})
+  const [errors, setErrors] = useState<Record<string, string | undefined>>({})
   const [onlyMissing, setOnlyMissing] = useState(false)
   const [search, setSearch] = useState('')
 
+  /**
+   * Collects every translatable field value of a document for one locale from
+   * the current UI state. Saves are sent per document+locale (not per cell):
+   * validation runs against the whole locale, so a document with multiple
+   * required localized fields could otherwise never save its first
+   * translation.
+   */
+  const buildFieldsPayload = useCallback(
+    (
+      slug: string,
+      id: number | string,
+      locale: string,
+      override?: { path: string; value: string },
+    ): Record<string, string> => {
+      const doc = collections
+        .find((collection) => collection.slug === slug)
+        ?.docs.find((candidate) => candidate.id === id)
+      const payload: Record<string, string> = {}
+      for (const field of doc?.fields ?? []) {
+        payload[field.path] = values[cellKey(slug, id, field.path, locale)] ?? ''
+      }
+      if (override) {
+        payload[override.path] = override.value
+      }
+      return payload
+    },
+    [collections, values],
+  )
+
   const save = useCallback(
-    async (slug: string, id: number | string, path: string, locale: string, value: string) => {
-      const key = cellKey(slug, id, path, locale)
-      setStatus((prev) => ({ ...prev, [key]: 'saving' }))
+    async (
+      slug: string,
+      id: number | string,
+      locale: string,
+      fields: Record<string, string>,
+      triggerPath: string,
+    ) => {
+      const triggerKey = cellKey(slug, id, triggerPath, locale)
+      setStatus((prev) => ({ ...prev, [triggerKey]: 'saving' }))
       try {
         const res = await fetch(`${apiRoute}${UPDATE_ENDPOINT_PATH}`, {
-          body: JSON.stringify({ id, collection: slug, field: path, locale, value }),
+          body: JSON.stringify({ id, collection: slug, fields, locale }),
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           method: 'POST',
         })
         if (!res.ok) {
-          throw new Error(`Save failed with status ${res.status}`)
+          let message = `Save failed with status ${res.status}`
+          try {
+            const body = (await res.json()) as { error?: unknown }
+            if (typeof body.error === 'string') {
+              message = body.error
+            }
+          } catch {
+            // Non-JSON error response — keep the status-based message.
+          }
+          throw new Error(message)
         }
-        setSavedValues((prev) => ({ ...prev, [key]: value }))
-        setStatus((prev) => ({ ...prev, [key]: 'saved' }))
+        // The whole locale persisted — every sent field is now saved.
+        setSavedValues((prev) => {
+          const next = { ...prev }
+          for (const [path, value] of Object.entries(fields)) {
+            next[cellKey(slug, id, path, locale)] = value
+          }
+          return next
+        })
+        setStatus((prev) => ({ ...prev, [triggerKey]: 'saved' }))
+        setErrors((prev) => ({ ...prev, [triggerKey]: undefined }))
         setTimeout(() => {
-          setStatus((prev) => (prev[key] === 'saved' ? { ...prev, [key]: undefined } : prev))
+          setStatus((prev) =>
+            prev[triggerKey] === 'saved' ? { ...prev, [triggerKey]: undefined } : prev,
+          )
         }, 2000)
-      } catch {
-        setStatus((prev) => ({ ...prev, [key]: 'error' }))
+      } catch (err) {
+        setStatus((prev) => ({ ...prev, [triggerKey]: 'error' }))
+        setErrors((prev) => ({
+          ...prev,
+          [triggerKey]: err instanceof Error ? err.message : 'Save failed',
+        }))
       }
     },
     [apiRoute],
@@ -162,19 +265,19 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
     (slug: string, id: number | string, path: string, locale: string, value: string) => {
       const key = cellKey(slug, id, path, locale)
       setValues((prev) => ({ ...prev, [key]: value }))
-      void save(slug, id, path, locale, value)
+      void save(slug, id, locale, buildFieldsPayload(slug, id, locale, { path, value }), path)
     },
-    [save],
+    [buildFieldsPayload, save],
   )
 
   const handleBlur = useCallback(
     (slug: string, id: number | string, path: string, locale: string) => {
       const key = cellKey(slug, id, path, locale)
       if (values[key] !== savedValues[key]) {
-        void save(slug, id, path, locale, values[key] ?? '')
+        void save(slug, id, locale, buildFieldsPayload(slug, id, locale), path)
       }
     },
-    [save, savedValues, values],
+    [buildFieldsPayload, save, savedValues, values],
   )
 
   const handleAutoTranslate = useCallback(
@@ -189,11 +292,31 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
 
   const isRowMissing = useCallback(
     (slug: string, id: number | string, path: string): boolean =>
-      locales.some((locale) => !(values[cellKey(slug, id, path, locale.code)] ?? '').trim()),
+      locales.some((locale) => !(values[cellKey(slug, id, path, locale)] ?? '').trim()),
     [locales, values],
   )
 
-  // Apply the search + missing-only filters and compute summary counts.
+  // Field pills for the scoped collection: unique translatable fields across
+  // its documents, used to focus the view on a single field.
+  const fieldOptions = useMemo(() => {
+    if (!selectedCollection) {return []}
+    const collection = collections.find((c) => c.slug === selectedCollection)
+    if (!collection) {return []}
+    const unique = new Map<string, string>()
+    for (const doc of collection.docs) {
+      for (const field of doc.fields) {
+        if (!unique.has(field.path)) {
+          unique.set(field.path, field.label)
+        }
+      }
+    }
+    return [...unique.entries()].map(([path, label]) => ({ label, path }))
+  }, [collections, selectedCollection])
+
+  const focusedFieldLabel = fieldOptions.find((option) => option.path === selectedField)?.label
+
+  // Apply the field-focus, search and missing-only filters and compute
+  // summary counts (counts reflect the focused field when one is selected).
   const { missingCount, totalRows, visibleCollections } = useMemo(() => {
     const query = search.trim().toLowerCase()
     let total = 0
@@ -204,6 +327,8 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
         const docs = collection.docs
           .map((doc) => {
             const fields = doc.fields.filter((field) => {
+              if (selectedField && field.path !== selectedField) {return false}
+
               total += 1
               const rowMissing = isRowMissing(collection.slug, doc.id, field.path)
               if (rowMissing) {missing += 1}
@@ -224,7 +349,115 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
       .filter((collection) => collection.docs.length > 0)
 
     return { missingCount: missing, totalRows: total, visibleCollections: visible }
-  }, [collections, isRowMissing, onlyMissing, search])
+  }, [collections, isRowMissing, onlyMissing, search, selectedField])
+
+  const renderLocaleCell = (
+    slug: string,
+    docId: number | string,
+    field: FieldTranslations,
+    locale: string,
+  ): React.ReactNode => {
+    const key = cellKey(slug, docId, field.path, locale)
+    const value = values[key] ?? ''
+    const cellStatus = status[key]
+    const statusText =
+      cellStatus === 'error' && errors[key]
+        ? `${statusTitle.error}: ${errors[key]}`
+        : cellStatus
+          ? statusTitle[cellStatus]
+          : undefined
+    const isEmpty = !value.trim()
+    const inputStyle: React.CSSProperties = {
+      ...styles.input,
+      ...(isEmpty ? { borderColor: 'var(--theme-warning-500, #b35900)' } : {}),
+    }
+    const fieldLabel = `${field.label ?? field.path} — ${locale}`
+    const sharedInputProps = {
+      onBlur: () => handleBlur(slug, docId, field.path, locale),
+      onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+        setValues((prev) => ({ ...prev, [key]: e.target.value })),
+      placeholder: 'Missing translation',
+      value,
+    }
+
+    return (
+      // eslint-disable-next-line jsx-a11y/control-has-associated-label -- the cell's input/textarea carry their own aria-label; the rule can't trace it through to the cell
+      <td key={locale} style={styles.cell}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ alignItems: 'center', display: 'flex', gap: 6 }}>
+            {field.type === 'textarea' ? (
+              <textarea aria-label={fieldLabel} rows={2} style={inputStyle} {...sharedInputProps} />
+            ) : (
+              <input aria-label={fieldLabel} style={inputStyle} type="text" {...sharedInputProps} />
+            )}
+            <span
+              aria-label={statusText}
+              style={{
+                color: cellStatus ? statusColor[cellStatus] : 'transparent',
+                fontSize: 14,
+                lineHeight: 1,
+                width: 10,
+              }}
+              title={statusText}
+            >
+              ●
+            </span>
+          </div>
+          <div style={styles.actionsRow}>
+            {locale !== defaultLocale && (
+              <button
+                onClick={() => void handleAutoTranslate(slug, docId, field.path, locale)}
+                style={styles.actionButton}
+                title={`Auto-translate from ${defaultLocale} (stub — ONNX model later)`}
+                type="button"
+              >
+                auto
+              </button>
+            )}
+            {locales
+              .filter(
+                (other) =>
+                  other !== locale &&
+                  (values[cellKey(slug, docId, field.path, other)] ?? '').trim(),
+              )
+              .map((other) => (
+                <button
+                  key={other}
+                  onClick={() =>
+                    applyAndSave(
+                      slug,
+                      docId,
+                      field.path,
+                      locale,
+                      values[cellKey(slug, docId, field.path, other)] ?? '',
+                    )
+                  }
+                  style={styles.actionButton}
+                  title={`Copy value from ${other}`}
+                  type="button"
+                >
+                  ⧉ {other}
+                </button>
+              ))}
+          </div>
+        </div>
+      </td>
+    )
+  }
+
+  const renderEditLink = (slug: string, docId: number | string): React.ReactNode => (
+    <a
+      href={`${adminRoute}/collections/${slug}/${docId}`}
+      style={{
+        color: 'var(--theme-elevation-500)',
+        fontSize: 12,
+        fontWeight: 400,
+        marginLeft: 8,
+      }}
+    >
+      Edit document →
+    </a>
+  )
 
   if (collections.length === 0) {
     return (
@@ -237,6 +470,32 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
 
   return (
     <div>
+      {selectedCollection && fieldOptions.length > 0 && (
+        <div style={styles.fieldPillsRow}>
+          <span style={{ color: 'var(--theme-elevation-500)', fontSize: 13 }}>Field:</span>
+          <Link
+            href={`${viewHref}?collection=${encodeURIComponent(selectedCollection)}`}
+            prefetch={false}
+            style={{ ...styles.fieldPill, ...(selectedField ? {} : styles.fieldPillActive) }}
+          >
+            All fields
+          </Link>
+          {fieldOptions.map((option) => (
+            <Link
+              href={`${viewHref}?collection=${encodeURIComponent(selectedCollection)}&field=${encodeURIComponent(option.path)}`}
+              key={option.path}
+              prefetch={false}
+              style={{
+                ...styles.fieldPill,
+                ...(selectedField === option.path ? styles.fieldPillActive : {}),
+              }}
+            >
+              {option.label}
+            </Link>
+          ))}
+        </div>
+      )}
+
       <div style={styles.toolbar}>
         <input
           aria-label="Filter translations"
@@ -270,188 +529,57 @@ export const TranslationsTable: React.FC<Props> = ({ adminRoute, apiRoute, data 
 
       {visibleCollections.map((collection) => (
         <section key={collection.slug}>
-          <h2 style={styles.collectionHeader}>{collection.label}</h2>
+          <h2 style={styles.collectionHeader}>
+            {collection.label}
+            {focusedFieldLabel ? ` — ${focusedFieldLabel}` : ''}
+          </h2>
           <div style={styles.tableWrap}>
             <table cellPadding={0} cellSpacing={0} style={styles.table}>
               <thead>
                 <tr>
-                  <th style={{ ...styles.th, minWidth: 180 }}>Field</th>
+                  <th style={{ ...styles.th, minWidth: 180 }}>
+                    {selectedField ? 'Document' : 'Field'}
+                  </th>
                   {locales.map((locale) => (
-                    <th key={locale.code} style={{ ...styles.th, minWidth: 240 }}>
-                      {locale.label}
-                      {locale.code !== locale.label ? ` (${locale.code})` : ''}
-                      {locale.code === defaultLocale && (
-                        <span
-                          style={{
-                            color: 'var(--theme-elevation-400)',
-                            fontWeight: 400,
-                            marginLeft: 6,
-                            textTransform: 'none',
-                          }}
-                        >
-                          default
-                        </span>
-                      )}
+                    <th key={locale} style={{ ...styles.th, minWidth: 240 }}>
+                      {locale}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {collection.docs.map((doc) => (
-                  <React.Fragment key={String(doc.id)}>
-                    <tr style={styles.docRow}>
-                      <td colSpan={locales.length + 1} style={styles.docTitleCell}>
-                        {doc.title}{' '}
-                        <a
-                          href={`${adminRoute}/collections/${collection.slug}/${doc.id}`}
-                          style={{
-                            color: 'var(--theme-elevation-500)',
-                            fontSize: 12,
-                            fontWeight: 400,
-                            marginLeft: 8,
-                          }}
-                        >
-                          Edit document →
-                        </a>
-                      </td>
-                    </tr>
-                    {doc.fields.map((field) => (
-                      <tr key={field.path}>
+                {selectedField
+                  ? // Focused mode: one row per document for the selected field.
+                    collection.docs.map((doc) => (
+                      <tr key={String(doc.id)}>
                         <td style={styles.fieldCell}>
-                          <div>{field.label}</div>
-                          <code
-                            style={{ color: 'var(--theme-elevation-400)', fontSize: 11 }}
-                          >
-                            {field.path}
-                          </code>
+                          {doc.title}
+                          {renderEditLink(collection.slug, doc.id)}
                         </td>
-                        {locales.map((locale) => {
-                          const key = cellKey(collection.slug, doc.id, field.path, locale.code)
-                          const value = values[key] ?? ''
-                          const cellStatus = status[key]
-                          const isEmpty = !value.trim()
-                          const inputStyle: React.CSSProperties = {
-                            ...styles.input,
-                            ...(isEmpty
-                              ? { borderColor: 'var(--theme-warning-500, #b35900)' }
-                              : {}),
-                          }
-                          const fieldLabel = `${field.label ?? field.path} — ${locale.label ?? locale.code}`
-                          const sharedInputProps = {
-                            onBlur: () =>
-                              handleBlur(collection.slug, doc.id, field.path, locale.code),
-                            onChange: (
-                              e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
-                            ) => setValues((prev) => ({ ...prev, [key]: e.target.value })),
-                            placeholder: 'Missing translation',
-                            value,
-                          }
-
-                          return (
-                            // eslint-disable-next-line jsx-a11y/control-has-associated-label -- the cell's input/textarea carry their own aria-label; the rule can't trace it through to the cell
-                            <td key={locale.code} style={styles.cell}>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                                <div
-                                  style={{ alignItems: 'center', display: 'flex', gap: 6 }}
-                                >
-                                  {field.type === 'textarea' ? (
-                                    <textarea
-                                      aria-label={fieldLabel}
-                                      rows={2}
-                                      style={inputStyle}
-                                      {...sharedInputProps}
-                                    />
-                                  ) : (
-                                    <input
-                                      aria-label={fieldLabel}
-                                      style={inputStyle}
-                                      type="text"
-                                      {...sharedInputProps}
-                                    />
-                                  )}
-                                  <span
-                                    aria-label={cellStatus ? statusTitle[cellStatus] : undefined}
-                                    style={{
-                                      color: cellStatus
-                                        ? statusColor[cellStatus]
-                                        : 'transparent',
-                                      fontSize: 14,
-                                      lineHeight: 1,
-                                      width: 10,
-                                    }}
-                                    title={cellStatus ? statusTitle[cellStatus] : undefined}
-                                  >
-                                    ●
-                                  </span>
-                                </div>
-                                <div style={styles.actionsRow}>
-                                  {locale.code !== defaultLocale && (
-                                    <button
-                                      onClick={() =>
-                                        void handleAutoTranslate(
-                                          collection.slug,
-                                          doc.id,
-                                          field.path,
-                                          locale.code,
-                                        )
-                                      }
-                                      style={styles.actionButton}
-                                      title={`Auto-translate from ${defaultLocale} (stub — ONNX model later)`}
-                                      type="button"
-                                    >
-                                      auto
-                                    </button>
-                                  )}
-                                  {locales
-                                    .filter(
-                                      (other) =>
-                                        other.code !== locale.code &&
-                                        (
-                                          values[
-                                            cellKey(
-                                              collection.slug,
-                                              doc.id,
-                                              field.path,
-                                              other.code,
-                                            )
-                                          ] ?? ''
-                                        ).trim(),
-                                    )
-                                    .map((other) => (
-                                      <button
-                                        key={other.code}
-                                        onClick={() =>
-                                          applyAndSave(
-                                            collection.slug,
-                                            doc.id,
-                                            field.path,
-                                            locale.code,
-                                            values[
-                                              cellKey(
-                                                collection.slug,
-                                                doc.id,
-                                                field.path,
-                                                other.code,
-                                              )
-                                            ] ?? '',
-                                          )
-                                        }
-                                        style={styles.actionButton}
-                                        title={`Copy value from ${other.label}`}
-                                        type="button"
-                                      >
-                                        ⧉ {other.code}
-                                      </button>
-                                    ))}
-                                </div>
-                              </div>
-                            </td>
-                          )
-                        })}
+                        {locales.map((locale) =>
+                          renderLocaleCell(collection.slug, doc.id, doc.fields[0], locale),
+                        )}
                       </tr>
+                    ))
+                  : // Overview mode: a document header row followed by one row per field.
+                    collection.docs.map((doc) => (
+                      <React.Fragment key={String(doc.id)}>
+                        <tr style={styles.docRow}>
+                          <td colSpan={locales.length + 1} style={styles.docTitleCell}>
+                            {doc.title}
+                            {renderEditLink(collection.slug, doc.id)}
+                          </td>
+                        </tr>
+                        {doc.fields.map((field) => (
+                          <tr key={field.path}>
+                            <td style={styles.fieldCell}>{field.label}</td>
+                            {locales.map((locale) =>
+                              renderLocaleCell(collection.slug, doc.id, field, locale),
+                            )}
+                          </tr>
+                        ))}
+                      </React.Fragment>
                     ))}
-                  </React.Fragment>
-                ))}
               </tbody>
             </table>
           </div>

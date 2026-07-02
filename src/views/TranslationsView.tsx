@@ -16,7 +16,7 @@ import {
   type TranslationsPluginConfig,
   VIEW_PATH,
 } from '../types'
-import { collectTranslatableFields, getNestedValue, resolveLabel } from '../utils'
+import { collectTranslatableFieldsServerSide, getNestedValue, resolveLabel } from '../utils'
 
 /**
  * Extracts the per-locale string values of a localized leaf field from a
@@ -42,6 +42,10 @@ const extractLocalizedValues = (
   }
   return values
 }
+
+/** Next.js may hand back repeated query params as arrays — take the first. */
+const firstParam = (value: string | string[] | undefined): string | undefined =>
+  Array.isArray(value) ? value[0] : value
 
 const resolveDocTitle = (
   doc: Record<string, unknown>,
@@ -91,14 +95,18 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
 
   const localization = config.localization
 
+  // The view has two modes, both driven by query params:
+  // - `?collection=<slug>` scopes the matrix to a single collection
+  // - `?collection=<slug>&field=<path>` additionally focuses a single field
+  const selectedCollection = firstParam(searchParams?.collection)
+  const requestedField = firstParam(searchParams?.field)
+
   let data: null | TranslationsData = null
+  let selectedField: string | undefined
 
   if (localization) {
     const localeCodes = localization.localeCodes
-    const locales = localization.locales.map((locale) => ({
-      code: locale.code,
-      label: resolveLabel(locale.label, locale.code),
-    }))
+    const locales = localization.locales.map((locale) => locale.code)
 
     const collections: CollectionTranslations[] = []
 
@@ -107,8 +115,22 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
         continue
       }
 
-      const translatableFields = collectTranslatableFields(collection.fields, fieldTypes)
+      if (selectedCollection && collection.slug !== selectedCollection) {
+        continue
+      }
+
+      const translatableFields = collectTranslatableFieldsServerSide(collection.fields, fieldTypes)
       if (translatableFields.length === 0) {continue}
+
+      // Only honor the field param when it names a real translatable field
+      // of the selected collection — anything else falls back to all fields.
+      if (
+        collection.slug === selectedCollection &&
+        requestedField &&
+        translatableFields.some((field) => field.path === requestedField)
+      ) {
+        selectedField = requestedField
+      }
 
       let docsResult
       try {
@@ -142,7 +164,9 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
         }
       })
 
-      if (docs.length === 0) {continue}
+      // Keep an explicitly selected collection even when empty so the view
+      // can render a meaningful empty state instead of falling back.
+      if (docs.length === 0 && collection.slug !== selectedCollection) {continue}
 
       collections.push({
         slug: collection.slug,
@@ -181,6 +205,12 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
             adminRoute={config.routes.admin}
             apiRoute={config.routes.api}
             data={data}
+            selectedCollection={
+              data.collections.some((c) => c.slug === selectedCollection)
+                ? selectedCollection
+                : undefined
+            }
+            selectedField={selectedField}
           />
         )}
       </Gutter>

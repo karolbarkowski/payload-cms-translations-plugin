@@ -6,24 +6,50 @@ import {
   type TranslationsPluginConfig,
   UPDATE_ENDPOINT_PATH,
 } from '../types'
-import { buildNestedData, collectTranslatableFields } from '../utils'
+import { buildNestedData, collectTranslatableFieldsServerSide } from '../utils'
 
 type UpdateBody = {
   collection?: string
-  field?: string
+  /** Map of translatable field path -> value for the given locale. */
+  fields?: Record<string, unknown>
   id?: number | string
   locale?: string
-  value?: string
+}
+
+/** Deep-merges `source` into `target` (plain nested objects only). */
+const mergeNestedData = (
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+): void => {
+  for (const [key, value] of Object.entries(source)) {
+    const existing = target[key]
+    if (
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      existing &&
+      typeof existing === 'object' &&
+      !Array.isArray(existing)
+    ) {
+      mergeNestedData(existing as Record<string, unknown>, value as Record<string, unknown>)
+    } else {
+      target[key] = value
+    }
+  }
 }
 
 /**
  * POST /api/translations-plugin/update
  *
- * Body: { collection, id, field, locale, value }
+ * Body: { collection, id, locale, fields: { [path]: value } }
  *
- * Updates a single localized field value for a single locale. Runs through
- * the Local API with `overrideAccess: false`, so the collection's own access
- * control and hooks apply exactly as they would in the document edit view.
+ * Updates the localized field values of one document for a single locale in
+ * one operation. Saving per document+locale (rather than per field) matters:
+ * validation runs against the whole locale, so documents with multiple
+ * required localized fields could otherwise never save their first
+ * translation. Runs through the Local API with `overrideAccess: false`, so
+ * the collection's own access control and hooks apply exactly as they would
+ * in the document edit view.
  */
 export const translationsUpdateEndpoint: Endpoint = {
   handler: async (req) => {
@@ -38,17 +64,20 @@ export const translationsUpdateEndpoint: Endpoint = {
       return Response.json({ error: 'Invalid JSON body' }, { status: 400 })
     }
 
-    const { id, collection, field, locale, value } = body
+    const { id, collection, fields, locale } = body
 
     if (
       typeof collection !== 'string' ||
-      typeof field !== 'string' ||
       typeof locale !== 'string' ||
       (typeof id !== 'string' && typeof id !== 'number') ||
-      typeof value !== 'string'
+      !fields ||
+      typeof fields !== 'object' ||
+      Array.isArray(fields) ||
+      Object.keys(fields).length === 0 ||
+      Object.values(fields).some((value) => typeof value !== 'string')
     ) {
       return Response.json(
-        { error: 'Expected body: { collection, id, field, locale, value }' },
+        { error: 'Expected body: { collection, id, locale, fields: { [path]: string } }' },
         { status: 400 },
       )
     }
@@ -77,19 +106,29 @@ export const translationsUpdateEndpoint: Endpoint = {
 
     // Only allow writes to fields the plugin itself considers translatable.
     const fieldTypes = pluginConfig.fieldTypes ?? DEFAULT_FIELD_TYPES
-    const translatableFields = collectTranslatableFields(collectionConfig.fields, fieldTypes)
-    if (!translatableFields.some((f) => f.path === field)) {
+    const translatableFields = collectTranslatableFieldsServerSide(
+      collectionConfig.fields,
+      fieldTypes,
+    )
+    const translatablePaths = new Set(translatableFields.map((f) => f.path))
+    const unknownPaths = Object.keys(fields).filter((path) => !translatablePaths.has(path))
+    if (unknownPaths.length > 0) {
       return Response.json(
-        { error: `Field is not a translatable field: ${field}` },
+        { error: `Not translatable fields: ${unknownPaths.join(', ')}` },
         { status: 400 },
       )
+    }
+
+    const data: Record<string, unknown> = {}
+    for (const [path, value] of Object.entries(fields)) {
+      mergeNestedData(data, buildNestedData(path, value))
     }
 
     try {
       await payload.update({
         id,
         collection,
-        data: buildNestedData(field, value),
+        data,
         depth: 0,
         locale,
         overrideAccess: false,
@@ -98,7 +137,12 @@ export const translationsUpdateEndpoint: Endpoint = {
     } catch (err) {
       req.payload.logger.error({ err, msg: 'translations-plugin: update failed' })
       const message = err instanceof Error ? err.message : 'Update failed'
-      return Response.json({ error: message }, { status: 500 })
+      // Payload errors (e.g. ValidationError) carry their own HTTP status.
+      const status =
+        err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
+          ? err.status
+          : 500
+      return Response.json({ error: message }, { status })
     }
 
     return Response.json({ success: true })

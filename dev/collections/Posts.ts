@@ -16,7 +16,7 @@ export const Posts: CollectionConfig<'posts'> = {
     {
       name: 'description',
       type: 'textarea',
-      localized: true,
+      localized: false,
       required: true,
     },
     {

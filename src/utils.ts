@@ -1,4 +1,4 @@
-import type { Field } from 'payload'
+import type { ClientField, Field } from 'payload'
 
 import type { TranslatableFieldDef } from './types'
 
@@ -35,7 +35,7 @@ const joinLabel = (parent: string, child: string): string =>
  * text-input matrix yet.
  */
 export const collectTranslatableFields = (
-  fields: Field[],
+  fields: ClientField[],
   fieldTypes: string[],
   parentPath = '',
   parentLabel = '',
@@ -92,6 +92,94 @@ export const collectTranslatableFields = (
           } else {
             result.push(
               ...collectTranslatableFields(tab.fields, fieldTypes, parentPath, parentLabel),
+            )
+          }
+        }
+        break
+      }
+
+      default: {
+        if (
+          fieldTypes.includes(field.type) &&
+          'name' in field &&
+          typeof field.name === 'string' &&
+          'localized' in field &&
+          field.localized
+        ) {
+          result.push({
+            type: field.type,
+            label: joinLabel(
+              parentLabel,
+              resolveLabel((field as { label?: unknown }).label, field.name),
+            ),
+            path: joinPath(parentPath, field.name),
+          })
+        }
+      }
+    }
+  }
+
+  return result
+}
+
+export const collectTranslatableFieldsServerSide = (
+  fields: Field[],
+  fieldTypes: string[],
+  parentPath = '',
+  parentLabel = '',
+): TranslatableFieldDef[] => {
+  const result: TranslatableFieldDef[] = []
+
+  for (const field of fields) {
+    switch (field.type) {
+      case 'collapsible':
+      case 'row': {
+        result.push(
+          ...collectTranslatableFieldsServerSide(field.fields, fieldTypes, parentPath, parentLabel),
+        )
+        break
+      }
+
+      case 'group': {
+        const named = 'name' in field && typeof field.name === 'string' && field.name.length > 0
+        if (named) {
+          // Skip groups that are localized as a whole (value shape differs).
+          if ('localized' in field && field.localized) {break}
+          const name = (field as { name: string }).name
+          result.push(
+            ...collectTranslatableFieldsServerSide(
+              field.fields,
+              fieldTypes,
+              joinPath(parentPath, name),
+              joinLabel(parentLabel, resolveLabel((field as { label?: unknown }).label, name)),
+            ),
+          )
+        } else if ('fields' in field && Array.isArray(field.fields)) {
+          // Unnamed (presentational) group — flatten.
+          result.push(
+            ...collectTranslatableFieldsServerSide(field.fields, fieldTypes, parentPath, parentLabel),
+          )
+        }
+        break
+      }
+
+      case 'tabs': {
+        for (const tab of field.tabs) {
+          const named = 'name' in tab && typeof tab.name === 'string' && tab.name.length > 0
+          if (named) {
+            if ('localized' in tab && tab.localized) {continue}
+            const name = (tab as { name: string }).name
+            result.push(
+              ...collectTranslatableFieldsServerSide(
+                tab.fields,
+                fieldTypes,
+                joinPath(parentPath, name),
+                joinLabel(parentLabel, resolveLabel(tab.label, name)),
+              ),
+            )
+          } else {
+            result.push(
+              ...collectTranslatableFieldsServerSide(tab.fields, fieldTypes, parentPath, parentLabel),
             )
           }
         }

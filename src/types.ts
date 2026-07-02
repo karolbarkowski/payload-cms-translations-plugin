@@ -50,15 +50,12 @@ export type CollectionTranslations = {
   slug: string
 }
 
-export type LocaleInfo = {
-  code: string
-  label: string
-}
+
 
 export type TranslationsData = {
   collections: CollectionTranslations[]
   defaultLocale: string
-  locales: LocaleInfo[]
+  locales: string[]
 }
 
 export const PLUGIN_CUSTOM_KEY = 'translationsPlugin'
