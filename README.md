@@ -33,6 +33,17 @@ Two ways to edit translations, both URL-driven:
 - **Per collection** — `/admin/translations?collection=posts` shows every document of the collection with one row per translatable field and one column per locale. The sidebar nav lists all collections that have translatable fields.
 - **Per field** — `/admin/translations?collection=posts&field=title` (via the field filter pills) focuses on a single field: one row per document, so a translator can sweep one field across all content.
 
+### Option labels (radio / select)
+
+Radio and select fields translate on two levels:
+
+- **Per-document values** appear as dropdown rows like any other field — the field is localized, so each locale stores its own selected option.
+- **Option labels** are the part that actually needs translating for most use cases — but they are defined in the collection config (code), which can't be written back at runtime. The plugin therefore renders each radio/select field **once per collection** as an additional "options" table — one row per option, one text input per locale — with the config-defined label prefilled as the default-locale value, and persists the translations in a hidden storage collection it adds to your config (`translations-plugin-options`): one document per `(collection, fieldPath, optionValue)` with a localized `label`. Saving an empty input removes that locale's translation.
+
+Focusing the view on a radio/select field (`?field=...`) shows **only** its options table — per-document values are hidden there, since translating labels is the point of that mode.
+
+Your frontend can resolve translated option labels by querying the storage collection, e.g. `payload.find({ collection: 'translations-plugin-options', locale, where: { collection: { equals: 'posts' } } })`. Note the collection uses Payload's default access control (authenticated) — override it in your config if the frontend needs public reads.
+
 ### Saving model
 
 Saves go through a plugin endpoint (`POST /api/translations-plugin/update`) that uses the Local API with `overrideAccess: false` — the collection's access control, hooks and validation apply exactly as in the document edit view.
@@ -62,26 +73,48 @@ Validation failures surface per cell: the status dot turns red and its tooltip s
 
 ```
 src/
-├── index.ts                       # plugin: registers the view, nav link and update endpoint
+├── index.ts                       # plugin: registers the view, nav link, endpoints, storage
 ├── types.ts                       # plugin options + serialized view data types
 ├── utils.ts                       # field collection, lexical <-> plain text, path helpers
 ├── translate.ts                   # auto-translate stub (ONNX/Transformers.js seam)
-├── endpoints/update.ts            # batch update endpoint (type-aware value conversion)
+├── collections/
+│   └── TranslationsOptions.ts     # hidden storage for translated option labels
+├── endpoints/
+│   ├── update.ts                  # batch document update (type-aware value conversion)
+│   └── updateOption.ts            # option-label upsert (radio/select)
 ├── views/TranslationsView.tsx     # RSC: builds the matrix server-side, reads query params
 └── components/
     ├── TranslationsNavLink.tsx    # sidebar nav (overview + per-collection links)
-    ├── TranslationsTable.tsx      # client table: state, saving, filtering, editor dispatch
+    ├── TranslationsTable.tsx      # thin composer: provider + filters + sections
+    ├── AutoTranslateButton.tsx    # shared auto-translate action (field-type agnostic)
     ├── FieldsFilter.tsx           # field pills (?field= query param)
-    └── cells/                     # one editor component per field type
-        ├── TextCell.tsx           # text, email
-        ├── TextareaCell.tsx
-        ├── NumberCell.tsx
-        ├── OptionsCell.tsx        # radio, select
-        ├── RichTextCell.tsx       # embedded Lexical editor (see above)
-        └── shared.ts              # shared editor props + input styling
+    ├── state/
+    │   ├── TranslationsProvider.tsx  # store: draft/saved state, batching, save transport, status
+    │   ├── keys.ts                   # cell coordinate types + state-map keys
+    │   ├── useFieldCell.ts           # connects a document-field × locale cell to the store
+    │   ├── useOptionCell.ts          # connects an option-label × locale cell to the store
+    │   └── useVisibleCollections.ts  # search / missing-only filters + summary counts
+    ├── table/
+    │   ├── CollectionSection.tsx  # heading + documents matrix + option-label tables
+    │   ├── DocumentsTable.tsx     # documents × locales rows (overview + focused modes)
+    │   ├── OptionLabelsTable.tsx  # option labels × locales rows
+    │   ├── TranslationsToolbar.tsx # search box, missing-only toggle, counts
+    │   ├── EditDocLink.tsx        # row link to the document's edit view
+    │   └── styles.ts              # table layout styles
+    └── cells/
+        ├── editors.ts             # field type → editor cell registry
+        ├── LocaleCell.tsx         # cell chrome: editor dispatch + status dot + actions
+        ├── OptionLabelCell.tsx    # option × locale cell: label input + status
+        ├── StatusDot.tsx          # save-state indicator
+        ├── TextCell.tsx           # text, email — drafts while typing, saves on blur
+        ├── TextareaCell.tsx       # textarea — drafts while typing, saves on blur
+        ├── NumberCell.tsx         # number — drafts while typing, saves on blur
+        ├── OptionsCell.tsx        # radio/select value dropdown — saves on change
+        ├── RichTextCell.tsx       # embedded Lexical editor — debounced saves (see above)
+        └── shared.ts              # editor props, cell styling, status types
 ```
 
-The table itself only decides *which* editor component to render per field type; each cell component owns its editor markup.
+State and persistence live in `TranslationsProvider`; each cell connects to it through `useFieldCell` / `useOptionCell` and owns the save policy of its field type (blur-save for flat inputs, immediate save for selects, debounced save for rich text). The table components only compose rows and columns. Adding a new field type means writing one editor cell and registering it in `cells/editors.ts`.
 
 ## Known limitations
 

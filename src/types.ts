@@ -59,9 +59,25 @@ export type DocTranslations = {
   title: string
 }
 
+export type OptionTranslation = {
+  /** Label defined in the collection config (used as the default-locale fallback). */
+  configLabel: string
+  value: string
+  /** Map of locale code -> stored translated label (missing key = no translation yet). */
+  values: Record<string, string>
+}
+
+/** A radio/select field whose *option labels* are translated (not per-document values). */
+export type FieldOptionsTranslations = {
+  label: string
+  options: OptionTranslation[]
+  path: string
+}
+
 export type CollectionTranslations = {
   docs: DocTranslations[]
   label: string
+  optionFields: FieldOptionsTranslations[]
   slug: string
 }
 
@@ -75,7 +91,12 @@ export type TranslationsData = {
 
 export const PLUGIN_CUSTOM_KEY = 'translationsPlugin'
 export const UPDATE_ENDPOINT_PATH = '/translations-plugin/update'
+export const UPDATE_OPTIONS_ENDPOINT_PATH = '/translations-plugin/update-options'
 export const VIEW_PATH = '/translations'
+/** Hidden collection the plugin adds to store translated option labels. */
+export const OPTIONS_COLLECTION_SLUG = 'translations-plugin-options'
+/** Field types whose *option labels* are translated instead of per-document values. */
+export const OPTION_FIELD_TYPES = ['radio', 'select']
 export const DEFAULT_FIELD_TYPES = [
   'text',
   'textarea',

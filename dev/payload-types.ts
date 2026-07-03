@@ -68,6 +68,7 @@ export interface Config {
   blocks: {};
   collections: {
     posts: Post;
+    'translations-plugin-options': TranslationsPluginOption;
     'payload-kv': PayloadKv;
     users: User;
     'payload-locked-documents': PayloadLockedDocument;
@@ -77,6 +78,7 @@ export interface Config {
   collectionsJoins: {};
   collectionsSelect: {
     posts: PostsSelect<false> | PostsSelect<true>;
+    'translations-plugin-options': TranslationsPluginOptionsSelect<false> | TranslationsPluginOptionsSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     users: UsersSelect<false> | UsersSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
@@ -151,6 +153,19 @@ export interface Post {
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "translations-plugin-options".
+ */
+export interface TranslationsPluginOption {
+  id: string;
+  collection: string;
+  fieldPath: string;
+  optionValue: string;
+  label?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "payload-kv".
  */
 export interface PayloadKv {
@@ -201,6 +216,10 @@ export interface PayloadLockedDocument {
     | ({
         relationTo: 'posts';
         value: string | Post;
+      } | null)
+    | ({
+        relationTo: 'translations-plugin-options';
+        value: string | TranslationsPluginOption;
       } | null)
     | ({
         relationTo: 'users';
@@ -262,6 +281,18 @@ export interface PostsSelect<T extends boolean = true> {
   sampleRadio?: T;
   sampleSelect?: T;
   publishedAt?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "translations-plugin-options_select".
+ */
+export interface TranslationsPluginOptionsSelect<T extends boolean = true> {
+  collection?: T;
+  fieldPath?: T;
+  optionValue?: T;
+  label?: T;
   updatedAt?: T;
   createdAt?: T;
 }

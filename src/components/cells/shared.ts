@@ -1,16 +1,32 @@
 import type React from 'react'
 
-/** Props shared by the flat (string-valued) editor cells. */
-export type EditorCellProps = {
-  ariaLabel: string
-  /** Highlights the editor when the locale has no value yet. */
-  isMissing: boolean
-  onBlur: () => void
-  onChange: (value: string) => void
-  value: string
+import type { FieldTranslations } from '../../types'
+import type { FieldCellCoords } from '../state/keys'
+
+export type CellStatus = 'error' | 'saved' | 'saving'
+
+/**
+ * Props every field-type editor cell receives from the locale cell. Editors
+ * read and save their value themselves via `useFieldCell(coords)`.
+ */
+export type FieldEditorProps = {
+  coords: FieldCellCoords
+  field: FieldTranslations
 }
 
+/** Accessible name of an editor: "<field label> — <locale>". */
+export const editorAriaLabel = (field: FieldTranslations, locale: string): string =>
+  `${field.label ?? field.path} — ${locale}`
+
 export const MISSING_PLACEHOLDER = 'Missing translation'
+
+/** Style of the `<td>` hosting an editor cell. */
+export const cellTdStyle: React.CSSProperties = {
+  borderBottom: '1px solid var(--theme-elevation-100)',
+  minWidth: 220,
+  padding: '10px 12px',
+  verticalAlign: 'top',
+}
 
 /** Payload-themed style for the table's editor inputs. */
 export const inputStyle = (isMissing: boolean): React.CSSProperties => ({
@@ -25,3 +41,16 @@ export const inputStyle = (isMissing: boolean): React.CSSProperties => ({
   padding: '6px 8px',
   width: '100%',
 })
+
+/** Style of the small per-cell action buttons (auto-translate, copy from locale). */
+export const actionButtonStyle: React.CSSProperties = {
+  background: 'transparent',
+  border: '1px solid var(--theme-elevation-150)',
+  borderRadius: 4,
+  color: 'var(--theme-elevation-600)',
+  cursor: 'pointer',
+  fontSize: 11,
+  lineHeight: '16px',
+  padding: '1px 6px',
+  whiteSpace: 'nowrap',
+}

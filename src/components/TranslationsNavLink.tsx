@@ -7,7 +7,7 @@ import React from 'react'
 
 import type { TranslationsPluginConfig } from '../types'
 
-import { DEFAULT_FIELD_TYPES, PLUGIN_CUSTOM_KEY, VIEW_PATH } from '../types'
+import { DEFAULT_FIELD_TYPES, OPTIONS_COLLECTION_SLUG, PLUGIN_CUSTOM_KEY, VIEW_PATH } from '../types'
 import { collectTranslatableFields, resolveLabel } from '../utils'
 
 const linkStyle: React.CSSProperties = {
@@ -40,7 +40,10 @@ export const TranslationsNavLink: React.FC = () => {
   const activeCollection = onView ? searchParams?.get('collection') : null
 
   const collections = config.collections
-    .filter((collection) => !collection.slug.startsWith('payload'))
+    .filter(
+      (collection) =>
+        !collection.slug.startsWith('payload') && collection.slug !== OPTIONS_COLLECTION_SLUG,
+    )
     .filter(
       (collection) =>
         !pluginConfig.collections || pluginConfig.collections.includes(collection.slug),

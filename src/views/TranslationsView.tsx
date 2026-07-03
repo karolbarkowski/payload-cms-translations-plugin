@@ -11,6 +11,9 @@ import {
   DEFAULT_FIELD_TYPES,
   DEFAULT_LIMIT,
   type DocTranslations,
+  type FieldOptionsTranslations,
+  OPTION_FIELD_TYPES,
+  OPTIONS_COLLECTION_SLUG,
   PLUGIN_CUSTOM_KEY,
   type TranslationsData,
   type TranslationsPluginConfig,
@@ -142,6 +145,11 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
     const collections: CollectionTranslations[] = []
 
     for (const collection of config.collections) {
+      // Never surface the plugin's own storage collection.
+      if (collection.slug === OPTIONS_COLLECTION_SLUG) {
+        continue
+      }
+
       if (pluginConfig.collections && !pluginConfig.collections.includes(collection.slug)) {
         continue
       }
@@ -153,6 +161,13 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
       const translatableFields = collectTranslatableFieldsServerSide(collection.fields, fieldTypes)
       if (translatableFields.length === 0) {continue}
 
+      // Every translatable field appears per document; radio/select fields
+      // ADDITIONALLY translate their *option labels* (one set per field).
+      const docFields = translatableFields
+      const optionFieldDefs = translatableFields.filter(
+        (field) => OPTION_FIELD_TYPES.includes(field.type) && (field.options?.length ?? 0) > 0,
+      )
+
       // Only honor the field param when it names a real translatable field
       // of the selected collection — anything else falls back to all fields.
       if (
@@ -163,51 +178,99 @@ export const TranslationsView: React.FC<AdminViewServerProps> = async ({
         selectedField = requestedField
       }
 
-      let docsResult
-      try {
-        docsResult = await payload.find({
-          collection: collection.slug,
-          depth: 0,
-          limit,
-          locale: 'all',
-          overrideAccess: false,
-          sort: '-updatedAt',
-          user,
-        })
-      } catch {
-        // No read access (or other failure) — leave this collection out.
-        continue
+      let docs: DocTranslations[] = []
+      if (docFields.length > 0) {
+        try {
+          const docsResult = await payload.find({
+            collection: collection.slug,
+            depth: 0,
+            limit,
+            locale: 'all',
+            overrideAccess: false,
+            sort: '-updatedAt',
+            user,
+          })
+
+          const useAsTitle = collection.admin?.useAsTitle ?? 'id'
+
+          docs = docsResult.docs.map((rawDoc) => {
+            const doc = rawDoc as unknown as Record<string, unknown>
+            return {
+              id: doc.id as number | string,
+              fields: docFields.map((field) => ({
+                type: field.type,
+                label: field.label,
+                options: field.options,
+                path: field.path,
+                richTextValues:
+                  field.type === 'richText'
+                    ? extractLocalizedRawValues(doc, field.path, localeCodes)
+                    : undefined,
+                values: extractLocalizedValues(doc, field.path, field.type, localeCodes),
+              })),
+              title: resolveDocTitle(doc, useAsTitle, localization.defaultLocale),
+            }
+          })
+        } catch {
+          // No read access (or other failure) — leave the documents out.
+        }
       }
 
-      const useAsTitle = collection.admin?.useAsTitle ?? 'id'
-
-      const docs: DocTranslations[] = docsResult.docs.map((rawDoc) => {
-        const doc = rawDoc as unknown as Record<string, unknown>
-        return {
-          id: doc.id as number | string,
-          fields: translatableFields.map((field) => ({
-            type: field.type,
-            label: field.label,
-            options: field.options,
-            path: field.path,
-            richTextValues:
-              field.type === 'richText'
-                ? extractLocalizedRawValues(doc, field.path, localeCodes)
-                : undefined,
-            values: extractLocalizedValues(doc, field.path, field.type, localeCodes),
-          })),
-          title: resolveDocTitle(doc, useAsTitle, localization.defaultLocale),
+      // Merge the stored option-label translations into the config-defined
+      // option sets of this collection's radio/select fields.
+      let optionFields: FieldOptionsTranslations[] = []
+      if (optionFieldDefs.length > 0) {
+        const storedByKey = new Map<string, Record<string, string>>()
+        try {
+          const stored = await payload.find({
+            collection: OPTIONS_COLLECTION_SLUG,
+            depth: 0,
+            limit: 1000,
+            locale: 'all',
+            overrideAccess: false,
+            user,
+            where: { collection: { equals: collection.slug } },
+          })
+          for (const rawDoc of stored.docs) {
+            const doc = rawDoc as unknown as Record<string, unknown>
+            storedByKey.set(
+              `${String(doc.fieldPath)}|${String(doc.optionValue)}`,
+              extractLocalizedValues(doc, 'label', 'text', localeCodes),
+            )
+          }
+        } catch {
+          // No read access to the options collection — show empty translations.
         }
-      })
+
+        optionFields = optionFieldDefs.map((def) => ({
+          label: def.label,
+          options: (def.options ?? []).map((option) => {
+            const values = { ...(storedByKey.get(`${def.path}|${option.value}`) ?? {}) }
+            // The config-defined label doubles as the default-locale value.
+            if (!values[localization.defaultLocale]) {
+              values[localization.defaultLocale] = option.label
+            }
+            return { configLabel: option.label, value: option.value, values }
+          }),
+          path: def.path,
+        }))
+      }
 
       // Keep an explicitly selected collection even when empty so the view
       // can render a meaningful empty state instead of falling back.
-      if (docs.length === 0 && collection.slug !== selectedCollection) {continue}
+      if (
+        docs.length === 0 &&
+        optionFields.length === 0 &&
+        collection.slug !== selectedCollection
+      ) {
+        continue
+      }
 
       collections.push({
         slug: collection.slug,
         docs,
         label: resolveLabel(collection.labels?.plural, collection.slug),
+        optionFields,
       })
     }
 

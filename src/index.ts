@@ -1,6 +1,8 @@
 import type { Config } from 'payload'
 
+import { translationsOptionsCollection } from './collections/TranslationsOptions'
 import { translationsUpdateEndpoint } from './endpoints/update'
+import { translationsUpdateOptionEndpoint } from './endpoints/updateOption'
 import { PLUGIN_CUSTOM_KEY, type TranslationsPluginConfig, VIEW_PATH } from './types'
 export type { TranslationsPluginConfig } from './types'
 
@@ -49,13 +51,19 @@ export const translationsPlugin =
           },
         },
       },
+      // Hidden storage for translated radio/select option labels.
+      collections: [...(incomingConfig.collections ?? []), translationsOptionsCollection],
       // Plugin options are stored on config.custom so both the server view
       // and the update endpoint can read them at runtime.
       custom: {
         ...incomingConfig.custom,
         [PLUGIN_CUSTOM_KEY]: pluginConfig,
       },
-      endpoints: [...(incomingConfig.endpoints ?? []), translationsUpdateEndpoint],
+      endpoints: [
+        ...(incomingConfig.endpoints ?? []),
+        translationsUpdateEndpoint,
+        translationsUpdateOptionEndpoint,
+      ],
     }
 
     return config
