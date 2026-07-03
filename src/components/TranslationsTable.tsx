@@ -1,9 +1,5 @@
 'use client'
 
-import type { DefaultTypedEditorState } from '@payloadcms/richtext-lexical'
-
-import { RenderLexical } from '@payloadcms/richtext-lexical/client'
-import Link from 'next/link'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { autoTranslate } from '../translate'
@@ -14,6 +10,13 @@ import {
   VIEW_PATH,
 } from '../types'
 import { lexicalToPlainText, plainTextToLexical } from '../utils'
+import { NumberCell } from './cells/NumberCell'
+import { OptionsCell } from './cells/OptionsCell'
+import { RichTextCell } from './cells/RichTextCell'
+import { inputStyle } from './cells/shared'
+import { TextareaCell } from './cells/TextareaCell'
+import { TextCell } from './cells/TextCell'
+import { FieldsFilter } from './FieldsFilter'
 
 type CellStatus = 'error' | 'saved' | 'saving'
 
@@ -72,42 +75,6 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '10px 12px',
     verticalAlign: 'top',
     whiteSpace: 'nowrap',
-  },
-  fieldPill: {
-    borderColor: 'var(--theme-elevation-150)',
-    borderRadius: 12,
-    borderStyle: 'solid',
-    borderWidth: 1,
-    color: 'var(--theme-elevation-600)',
-    fontSize: 12,
-    lineHeight: '18px',
-    padding: '2px 10px',
-    textDecoration: 'none',
-    whiteSpace: 'nowrap',
-  },
-  fieldPillActive: {
-    background: 'var(--theme-elevation-800)',
-    borderColor: 'var(--theme-elevation-800)',
-    color: 'var(--theme-elevation-0)',
-  },
-  fieldPillsRow: {
-    alignItems: 'center',
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: 8,
-    margin: '8px 0',
-  },
-  input: {
-    background: 'var(--theme-input-bg, var(--theme-elevation-0))',
-    borderColor: 'var(--theme-elevation-150)',
-    borderRadius: 4,
-    borderStyle: 'solid',
-    borderWidth: 1,
-    color: 'var(--theme-elevation-800)',
-    font: 'inherit',
-    fontSize: 13,
-    padding: '6px 8px',
-    width: '100%',
   },
   table: {
     borderCollapse: 'collapse',
@@ -500,6 +467,54 @@ export const TranslationsTable: React.FC<Props> = ({
     return { missingCount: missing, totalRows: total, visibleCollections: visible }
   }, [collections, isRowMissing, onlyMissing, search, selectedField])
 
+  /** Picks the editor component matching the field type. */
+  const renderEditor = (
+    slug: string,
+    docId: number | string,
+    field: FieldTranslations,
+    locale: string,
+    key: string,
+  ): React.ReactNode => {
+    const value = values[key] ?? ''
+    const commonProps = {
+      ariaLabel: `${field.label ?? field.path} — ${locale}`,
+      isMissing: !value.trim(),
+      onBlur: () => handleBlur(slug, docId, field.path, locale),
+      onChange: (newValue: string) => setValues((prev) => ({ ...prev, [key]: newValue })),
+      value,
+    }
+
+    switch (field.type) {
+      case 'number':
+        return <NumberCell {...commonProps} />
+      case 'radio':
+      case 'select':
+        return (
+          <OptionsCell
+            ariaLabel={commonProps.ariaLabel}
+            isMissing={commonProps.isMissing}
+            onChange={(newValue) => applyAndSave(slug, docId, field.path, locale, newValue)}
+            options={field.options ?? []}
+            value={value}
+          />
+        )
+      case 'richText':
+        return (
+          <RichTextCell
+            cellId={key}
+            nonce={richNonces[key] ?? 0}
+            onChange={(newValue) => handleRichChange(slug, docId, field.path, locale, newValue)}
+            schemaPath={`collection.${slug}.${field.path}`}
+            value={richValues[key] ?? null}
+          />
+        )
+      case 'textarea':
+        return <TextareaCell {...commonProps} />
+      default:
+        return <TextCell {...commonProps} />
+    }
+  }
+
   const renderLocaleCell = (
     slug: string,
     docId: number | string,
@@ -507,7 +522,6 @@ export const TranslationsTable: React.FC<Props> = ({
     locale: string,
   ): React.ReactNode => {
     const key = cellKey(slug, docId, field.path, locale)
-    const value = values[key] ?? ''
     const cellStatus = status[key]
     const statusText =
       cellStatus === 'error' && errors[key]
@@ -515,68 +529,13 @@ export const TranslationsTable: React.FC<Props> = ({
         : cellStatus
           ? statusTitle[cellStatus]
           : undefined
-    const isEmpty = !value.trim()
-    const inputStyle: React.CSSProperties = {
-      ...styles.input,
-      ...(isEmpty ? { borderColor: 'var(--theme-warning-500, #b35900)' } : {}),
-    }
-    const fieldLabel = `${field.label ?? field.path} — ${locale}`
-    const sharedInputProps = {
-      onBlur: () => handleBlur(slug, docId, field.path, locale),
-      onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-        setValues((prev) => ({ ...prev, [key]: e.target.value })),
-      placeholder: 'Missing translation',
-      value,
-    }
 
     return (
-      // eslint-disable-next-line jsx-a11y/control-has-associated-label -- the cell's input/textarea carry their own aria-label; the rule can't trace it through to the cell
+      // eslint-disable-next-line jsx-a11y/control-has-associated-label -- the cell's editor carries its own aria-label; the rule can't trace it through to the cell
       <td key={locale} style={styles.cell}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ alignItems: 'center', display: 'flex', gap: 6 }}>
-            {field.type === 'radio' || field.type === 'select' ? (
-              <select
-                aria-label={fieldLabel}
-                onChange={(e) => applyAndSave(slug, docId, field.path, locale, e.target.value)}
-                style={inputStyle}
-                value={value}
-              >
-                <option value="">Missing translation</option>
-                {(field.options ?? []).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            ) : field.type === 'richText' ? (
-              <div style={{ minWidth: 340, width: '100%' }}>
-                <RenderLexical
-                  // Hide the field's own label — the row label + locale column
-                  // already identify the cell (the field label would show the
-                  // admin UI locale, not this column's locale).
-                  field={{ label: false }}
-                  initialValue={
-                    (richValues[key] ?? undefined) as DefaultTypedEditorState | undefined
-                  }
-                  key={`${key}#${richNonces[key] ?? 0}`}
-                  path={`rt_${key.replace(/[^a-z0-9]/gi, '_')}`}
-                  schemaPath={`collection.${slug}.${field.path}`}
-                  setValue={(newValue) =>
-                    handleRichChange(slug, docId, field.path, locale, newValue)
-                  }
-                  value={(richValues[key] ?? undefined) as DefaultTypedEditorState | undefined}
-                />
-              </div>
-            ) : field.type === 'textarea' ? (
-              <textarea aria-label={fieldLabel} rows={2} style={inputStyle} {...sharedInputProps} />
-            ) : (
-              <input
-                aria-label={fieldLabel}
-                style={inputStyle}
-                type={field.type === 'number' ? 'number' : 'text'}
-                {...sharedInputProps}
-              />
-            )}
+            {renderEditor(slug, docId, field, locale, key)}
             <span
               aria-label={statusText}
               style={{
@@ -665,30 +624,13 @@ export const TranslationsTable: React.FC<Props> = ({
 
   return (
     <div>
-      {selectedCollection && fieldOptions.length > 0 && (
-        <div style={styles.fieldPillsRow}>
-          <span style={{ color: 'var(--theme-elevation-500)', fontSize: 13 }}>Field:</span>
-          <Link
-            href={`${viewHref}?collection=${encodeURIComponent(selectedCollection)}`}
-            prefetch={false}
-            style={{ ...styles.fieldPill, ...(selectedField ? {} : styles.fieldPillActive) }}
-          >
-            All fields
-          </Link>
-          {fieldOptions.map((option) => (
-            <Link
-              href={`${viewHref}?collection=${encodeURIComponent(selectedCollection)}&field=${encodeURIComponent(option.path)}`}
-              key={option.path}
-              prefetch={false}
-              style={{
-                ...styles.fieldPill,
-                ...(selectedField === option.path ? styles.fieldPillActive : {}),
-              }}
-            >
-              {option.label}
-            </Link>
-          ))}
-        </div>
+      {selectedCollection && (
+        <FieldsFilter
+          options={fieldOptions}
+          selectedCollection={selectedCollection}
+          selectedField={selectedField}
+          viewHref={viewHref}
+        />
       )}
 
       <div style={styles.toolbar}>
@@ -696,7 +638,7 @@ export const TranslationsTable: React.FC<Props> = ({
           aria-label="Filter translations"
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Filter by collection, document or field…"
-          style={{ ...styles.input, maxWidth: 320, width: 'auto' }}
+          style={{ ...inputStyle(false), maxWidth: 320, width: 'auto' }}
           type="search"
           value={search}
         />
